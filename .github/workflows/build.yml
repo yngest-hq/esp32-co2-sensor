@@ -1,0 +1,27 @@
+# Copyright 2026 The yngest Authors
+# SPDX-License-Identifier: Apache-2.0
+# Builds the firmware against the yngest component from the ESP Component Registry.
+name: build
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    container: espressif/idf:v5.5.1
+    strategy:
+      matrix:
+        target: [esp32, esp32s3, esp32c3]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh"
+          cd firmware
+          idf.py set-target ${{ matrix.target }}
+          idf.py build

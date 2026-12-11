@@ -1,0 +1,61 @@
+# Copyright 2026 The yngest Authors
+# SPDX-License-Identifier: Apache-2.0
+menu "CO2 sensor"
+
+    config CO2_I2C_SDA_GPIO
+        int "I2C SDA GPIO (sensor SDA, green wire of the SEK-SCD41 cable)"
+        default 21 if IDF_TARGET_ESP32
+        default 8 if IDF_TARGET_ESP32S2 || IDF_TARGET_ESP32S3
+        default 5
+        help
+            Classic ESP32 boards use GPIO21 for SDA. Pick any free GPIO on other chips.
+
+    config CO2_I2C_SCL_GPIO
+        int "I2C SCL GPIO (sensor SCL, yellow wire of the SEK-SCD41 cable)"
+        default 22 if IDF_TARGET_ESP32
+        default 9 if IDF_TARGET_ESP32S2 || IDF_TARGET_ESP32S3
+        default 6
+        help
+            Classic ESP32 boards use GPIO22 for SCL. Pick any free GPIO on other chips.
+
+    config CO2_ALERT_PPM
+        int "CO2 alert threshold in ppm (until the twin sets co2_alert_ppm)"
+        range 400 5000
+        default 1000
+        help
+            The LED lights while CO2 is at or above this value. 1000 ppm is a common
+            "time to open a window" level for rooms.
+
+    config CO2_LED_GPIO
+        int "Alert LED GPIO"
+        default 2 if IDF_TARGET_ESP32
+        default 15 if IDF_TARGET_ESP32S2
+        default 8
+        help
+            GPIO of the LED. Classic ESP32 boards (DevKit V1, NodeMCU-32S) have a blue LED on GPIO2.
+            Boards with only an addressable RGB LED need a plain LED on this pin instead.
+
+    config CO2_LED_ACTIVE_LOW
+        bool "LED lights when the pin is low"
+        default n
+
+    config CO2_BUTTON_GPIO
+        int "Button GPIO (BOOT)"
+        default 9 if IDF_TARGET_ESP32C2 || IDF_TARGET_ESP32C3 || IDF_TARGET_ESP32C6
+        default 28 if IDF_TARGET_ESP32C5
+        default 0
+        help
+            The BOOT button. On the classic ESP32, -S2 and -S3 it wakes the board from deep sleep
+            for a reading right away. Where the chip cannot wake from that pin, only the timer wakes it.
+
+    config CO2_WIFI_SSID
+        string "Wi-Fi SSID (fallback)"
+        default ""
+        help
+            Used only when the yngest_cfg partition has no wifi_ssid.
+
+    config CO2_WIFI_PASSWORD
+        string "Wi-Fi password (fallback)"
+        default ""
+
+endmenu

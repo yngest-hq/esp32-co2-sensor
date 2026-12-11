@@ -1,0 +1,9 @@
+build/
+managed_components/
+dependencies.lock
+sdkconfig
+sdkconfig.old
+# Provisioning files hold the claim code and the Wi-Fi password: keep them out of the repository.
+yngest_cfg.csv
+yngest_cfg.bin
+*.pem

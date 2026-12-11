@@ -1,0 +1,218 @@
+# ESP32 CO2 monitor: SCD41, Supabase, Grafana
+
+An end-to-end CO2 monitor that your coding agent can set up: an ESP32 with a Sensirion SCD41 measures CO2, temperature and humidity, sleeps between readings, and every reading lands as a row in your Supabase project. A Grafana dashboard shows the readings and the state of every sensor. The LED on the board lights while CO2 is above a threshold you set in the device twin, even while the board sleeps.
+
+The project is a solution built on the [yngest](https://yngest.com) ESP-IDF SDK (`yngest/yngest` from the ESP Component Registry). Everything about the sensor is in this project: the SCD41 driver, the measurement, the alert and the LED. The SDK connects it: the key made on the chip, enrolment with a one-time claim code, the device twin, and readings over mutual TLS that survive deep sleep until the server acknowledged them.
+
+```
+ESP32 + SCD41 ──mutual TLS──▶ yngest (twin, buffer) ──route──▶ Supabase: yngest.messages ──read-only view──▶ Grafana
+      ▲                              │
+      └──── co2_alert_ppm, wake_interval_s from the twin (next wake)
+```
+
+A reading, as the firmware sends it:
+
+```json
+{"co2_ppm":1098,"temp_c":20.3,"rh_pct":53.9,"alert":true,"wake":1,"reason":"power_on","rssi":-60}
+```
+
+The SDK wraps every reading in the yngest message envelope (`msg_id`, the measurement time `ts`, the firmware version `fw`). `reason` is `power_on`, `timer` or `button`. When the sensor does not answer, the reading says `"error":"sensor"` instead of the three values, so a gap shows in the database.
+
+| Twin key (desired) | Range | Default | What it does |
+|---|---|---|---|
+| `wake_interval_s` | 30 to 86400 | 300 | Seconds between readings |
+| `co2_alert_ppm` | 400 to 5000 | 1000 | The LED lights while CO2 is at or above this value |
+
+The board reports both back on every wake, plus `alert`, so the twin shows what the LED shows. Interval and threshold are kept in NVS too, so after a power cut the board uses them before the twin answers.
+
+## What you need
+
+| Part | Why |
+|---|---|
+| ESP32 dev board with 4 MB flash ("ESP32 DevKit V1" or "NodeMCU-32S" kind) | Wi-Fi, deep sleep, a blue LED on GPIO2 and a BOOT button |
+| Sensirion SCD41 on a breakout board, for example the SEK-SCD41 evaluation kit with its 4-wire jumper cable | A photoacoustic CO2 sensor (400 to 5000 ppm) with a single-shot mode for boards that sleep |
+| USB cable **with data lines** | Many cheap cables only charge |
+| ESP-IDF 5.3 or newer, `pip install esptool esp-idf-nvs-partition-gen` | Build, flash, write the provisioning partition |
+| A 2.4 GHz Wi-Fi, a Supabase project, a Grafana Cloud account (free tier) | Network, database, dashboard |
+
+## Wiring
+
+The SEK-SCD41 board has a 4-pin JST PH connector. Its jumper cable carries, from pin 1: yellow SCL, black GND, red VDD, green SDA (Sensirion, "Technical Description SEK-SCD41", table 2). Other SCD41 breakouts label their pins: go by the labels, not by the colours.
+
+| Sensor pin | SEK-SCD41 wire | ESP32 pin | Label on the board |
+|---|---|---|---|
+| VDD | red | 3.3 V | **3V3** or 3.3V (not 5V or VIN) |
+| GND | black | GND | GND |
+| SDA | green | GPIO21 | **`D21`** on DevKit V1 boards (between `D19` and RX0), 21, G21, IO21 or P21 on others |
+| SCL | yellow | GPIO22 | **`D22`** on DevKit V1 boards (between TX0 and `D23`), 22, G22, IO22 or P22 on others |
+
+Boards print the GPIO number in different ways: `D21` on the 30-pin ESP32 DevKit V1, "21", "G21" or "IO21" on NodeMCU-32S, DevKitC and similar boards. They all mean GPIO21. Do not confuse it with a pin that only has 21 in a longer name, such as RX2 or TX2.
+
+The SCD41 runs from 2.4 to 5.5 V, but the ESP32 pins take 3.3 V only, so power the sensor from 3V3. I2C needs pull-ups on SDA and SCL. The firmware turns on the ESP32's internal pull-ups and runs the bus at 100 kHz, which works on the short jumper cable (tested without external resistors). With longer wires, or `no answer from the SCD41`, add 10 kΩ from SDA to 3V3 and from SCL to 3V3. Other pins: `idf.py menuconfig`, menu "CO2 sensor".
+
+## With your coding agent
+
+1. Click **Use this template** on [github.com/yngest-hq/esp32-co2-sensor](https://github.com/yngest-hq/esp32-co2-sensor), or clone it: `git clone https://github.com/yngest-hq/esp32-co2-sensor`.
+2. Add the MCP servers: yngest (`claude mcp add --transport http yngest https://mcp.yngest.com/mcp`), Supabase and Grafana (`claude mcp add grafana https://mcp.grafana.com/mcp --transport http --header "X-Grafana-URL: https://<your stack>.grafana.net"`).
+3. Ask: "Set up this CO2 monitor with my Supabase and my Grafana." The agent follows [AGENTS.md](AGENTS.md). You confirm device actions with your passkey, choose the database password of the dashboard role, wire the sensor and put the board into download mode.
+
+## By hand
+
+### 1. Build
+
+```bash
+cd firmware
+idf.py set-target esp32
+idf.py build
+```
+
+The first build downloads `yngest/yngest` from the ESP Component Registry (`firmware/main/idf_component.yml`, the line `idf.py add-dependency "yngest/yngest^0.1.0"` writes). Nothing about your Wi-Fi, your device or the server is compiled in, so one build runs on every board of that chip.
+
+### 2. Route and device
+
+Create a yngest project, a route of type `supabase` with your project's connection string (`route.test` checks it), and a device:
+
+> Create a device "office-air-1" in my yngest project, wake interval 300 seconds, and give me its claim code.
+
+`device.create` waits for your passkey. The answer has the claim code (one board, once, within 7 days) and a `provisioning` block with `root_pem`, `mqtt_uri` and `device_uri`. For firmware updates, save `signing_key.public_key_pem` from `firmware.list` as `fw-key.pem`.
+
+### 3. Provisioning partition
+
+In a folder **outside the repository** (it holds your Wi-Fi password): `device-root.pem` (the `root_pem`), `fw-key.pem` and `yngest_cfg.csv`:
+
+```
+key,type,encoding,value
+yngest,namespace,,
+mqtt_uri,data,string,mqtts://ingest.eu.yngest.com:8883
+device_uri,data,string,https://device.eu.yngest.com:8443
+claim_code,data,string,clm_...
+root_pem,file,string,device-root.pem
+fw_key,file,string,fw-key.pem
+wifi_ssid,data,string,My WiFi
+wifi_pass,data,string,my wifi password
+```
+
+```bash
+python -m esp_idf_nvs_partition_gen generate yngest_cfg.csv yngest_cfg.bin 0x6000
+```
+
+### 4. Flash
+
+Everything at once, erasing the chip first. Boards that do not enter download mode by themselves (`Wrong boot mode detected (0x13)`): hold BOOT, press and release EN, release BOOT, then esptool with `--before no_reset`.
+
+```bash
+python -m esptool --chip esp32 --port PORT -b 460800 --before no_reset write_flash --erase-all \
+  0x1000 build/bootloader/bootloader.bin 0x8000 build/partition_table/partition-table.bin \
+  0xf000 build/ota_data_initial.bin 0x20000 build/esp32_co2_sensor.bin 0x12000 CFG/yngest_cfg.bin
+```
+
+Press EN and watch it with `idf.py -p PORT monitor`. The first boot makes the key on the chip and enrols:
+
+```
+I (4554) co2_sensor: Wi-Fi up, address 10.2.253.243
+I (10134) yngest: enrolled as dev_3q3v3bs1g903tcpa in prj_nh0dxrzczj24g4nh, certificate valid until 2027-12-11T11:11:58Z
+I (13944) yngest: first wake after a cold boot: asking for the full desired state
+I (14044) co2_sensor: CO2 1098 ppm, 20.3 C, 53.9 %RH, alert at 1000 ppm: ON
+I (14044) co2_sensor: reading: {"co2_ppm":1098,"temp_c":20.3,"rh_pct":53.9,"alert":true,"wake":1,"reason":"power_on","rssi":-60}
+I (14534) yngest: 1 readings sent and acknowledged
+I (14954) co2_sensor: alert on, sleeping for 300 s (press BOOT to measure now)
+```
+
+### 5. Change the threshold through the twin
+
+> Set the CO2 alert of office-air-1 to 1500 ppm and the wake interval to 60 seconds.
+
+`twin.set_desired` with `{"co2_alert_ppm":1500,"wake_interval_s":60}`. On the next wake (BOOT wakes it at once):
+
+```
+I (5605) co2_sensor: desired: {"co2_alert_ppm":1500,"wake_interval_s":60}
+I (5605) co2_sensor: wake interval is now 60 s
+I (5605) co2_sensor: CO2 alert threshold is now 1500 ppm
+I (5655) co2_sensor: CO2 1028 ppm, 18.8 C, 56.0 %RH, alert at 1500 ppm: off
+I (5755) yngest: 1 readings sent and acknowledged
+I (6065) co2_sensor: alert off, sleeping for 60 s (press BOOT to measure now)
+```
+
+### 6. Dashboard
+
+1. In the Supabase SQL editor, run [supabase/dashboard_reader.sql](supabase/dashboard_reader.sql). It creates two views (`dashboard.co2_readings`, `dashboard.co2_sensors`) and a role `dashboard_reader` that may only read them. Then set its password yourself: `alter role dashboard_reader password '...';`.
+2. In Grafana Cloud, add a PostgreSQL data source: host and port of the **session pooler** from Supabase's **Connect** dialog (for example `aws-1-eu-west-2.pooler.supabase.com:5432`), database `postgres`, user `dashboard_reader.<your project ref>`, TLS mode `require`.
+3. Import [grafana/co2-dashboard.json](grafana/co2-dashboard.json) and pick that data source: CO2 over time with lines at 1000 and 1500 ppm, the latest value per sensor, temperature, humidity, and a table of the sensors from the device twin.
+
+### 7. Update over the air
+
+The board is flashed over USB once. Every later firmware arrives through yngest, signed, without anyone pressing a button: `partitions.csv` has two app slots (`ota_0`, `ota_1`), the bootloader rolls back an image that cannot connect (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`), and `fw_key` in `yngest_cfg` is the public key every image is checked against.
+
+Change something you can see, for example two short blinks when a reading was acknowledged, in `main/main.c`:
+
+```c
+static void led_blink_ack(void)
+{
+    ESP_LOGI(TAG, "reading acknowledged: two blinks");
+    for (int i = 0; i < 2; i++) {
+        led_set(!s_alert);
+        vTaskDelay(pdMS_TO_TICKS(120));
+        led_set(s_alert);
+        vTaskDelay(pdMS_TO_TICKS(120));
+    }
+}
+```
+
+and call it after `yngest_flush_and_disconnect(15000)` when `yngest_queued() == 0`. Set `version.txt` to `0.1.1`, build, then:
+
+> Upload build/esp32_co2_sensor.bin as version 0.1.1 and put it on office-air-1.
+
+`firmware.upload` stores and signs the image (the agent PUTs the file to the `upload_url` it returns), `firmware.assign` sets it as the desired firmware. On its next wake the board downloads it, checks size, SHA-256 and signature, restarts into it and reports the new version in the twin. The new image runs on trial until it has connected once:
+
+```
+I (16736) yngest: firmware 0.1.1 assigned (1031488 bytes), installing it after this wake
+I (16766) co2_sensor: CO2 1036 ppm, 18.8 C, 56.2 %RH, alert at 1500 ppm: off
+I (16966) yngest: 1 readings sent and acknowledged
+I (19996) yngest: downloading firmware 0.1.1 into ota_1
+I (36206) yngest: firmware 0.1.1 verified and installed in ota_1, restarting into it
+...
+I (535) app_init: App version:      0.1.1
+I (1218) yngest: new firmware on trial in ota_1: it must connect on this wake, or the device goes back to the previous one
+I (1228) yngest: init, firmware 0.1.1, dev_3q3v3bs1g903tcpa, 0 readings queued
+I (7678) yngest: new firmware connected: ota_1 marked valid
+I (7748) co2_sensor: CO2 1049 ppm, 18.8 C, 56.1 %RH, alert at 1500 ppm: off
+I (7858) yngest: 1 readings sent and acknowledged
+I (7898) co2_sensor: reading acknowledged: two blinks
+I (8458) co2_sensor: alert off, sleeping for 60 s (press BOOT to measure now)
+```
+
+## How the measurement works
+
+The SCD41 has a single-shot mode for devices that sleep: one command, 5 seconds later one value of CO2, temperature and humidity (Sensirion SCD4x datasheet, section 3.11). The board starts the shot first thing after waking and connects while the sensor measures, so a whole wake takes about 6 seconds.
+
+The sensor stays powered while the ESP32 sleeps. Its automatic self-calibration only works when it is not power-cycled between shots, and it is tuned for one shot every 5 minutes, which is why the default interval is 300 seconds. It assumes the sensor sees fresh outside air (about 400 ppm) at least once a week. Shorter intervals are fine for watching it on the desk; for a long run below 5 minutes, the datasheet explains how to scale the calibration periods.
+
+The temperature is the sensor's own, with Sensirion's default offset of 4 °C meant for periodic mode. In single-shot mode it may read a little low: compare it with a thermometer.
+
+The driver is `firmware/main/scd4x.c`: about 150 lines on the ESP-IDF I2C master driver, with the CRC check of every word.
+
+## Why this is secure
+
+- The board makes its own key on the chip and enrols once with a one-time claim code. No key, password or token is compiled into the firmware, and the same build runs on every board.
+- The board trusts only the private yngest device roots, and every connection is mutual TLS with its own certificate, renewed before it expires.
+- The database password stays with yngest's route, never on the device. A stolen sensor cannot write into your database, and revoking its certificate cuts it off alone.
+- The dashboard reads through a role that can only `SELECT` two views, with a 10-second statement timeout. It cannot see the yngest tables or write anything.
+- Every device action your agent starts (creating the device, changing its twin) waits for your passkey.
+
+## When it does not work
+
+| Symptom | Fix |
+|---|---|
+| `no answer from the SCD41 at 0x62` | Check the wiring against the table, VDD on 3V3, SDA and SCL not swapped. Add 10 kΩ pull-ups |
+| `reading the SCD41 failed (ESP_ERR_INVALID_CRC)` | Noise on the bus: shorter wires, external pull-ups |
+| `Wrong boot mode detected (0x13)` | Hold BOOT, press and release EN, release BOOT, then esptool with `--before no_reset` |
+| The board went silent after you pressed BOOT and EN together | It waits in download mode: press EN alone |
+| No rows in the database although the log says `acknowledged` | Check the route: `route.list` and `route.test` |
+| Grafana: `password authentication failed` | The user is `dashboard_reader.<project ref>` on the session pooler, not `dashboard_reader` alone |
+| Grafana: `permission denied for table messages` | Query the views in schema `dashboard`, not the yngest tables |
+
+## License
+
+Apache-2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE). Contributions: [CONTRIBUTING.md](CONTRIBUTING.md). Security reports: [SECURITY.md](SECURITY.md).
+
+Product and company names mentioned here are trademarks of their respective owners. yngest is not affiliated with or endorsed by them.
