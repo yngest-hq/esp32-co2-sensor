@@ -1,4 +1,7 @@
 /*
+ * Copyright 2026 The yngest Authors
+ * SPDX-License-Identifier: Apache-2.0
+ *
  * A CO2 sensor that sleeps, built on the yngest SDK. A Sensirion SCD41 measures CO2, temperature and
  * humidity once per wake, the reading goes to yngest and on to your database, and the LED
  * lights while CO2 is above the alert threshold.
@@ -8,10 +11,12 @@
  * the LED, sleep. The sensor stays powered and idle while the board sleeps, which keeps its
  * automatic self-calibration working. Pressing BOOT wakes the board for a reading right away.
  *
+ * The board must run for years without anyone pressing its reset button, so no wake may hang: the
+ * wake guard ends a wake after MAX_AWAKE_S, a failure sends the board to sleep instead of into a
+ * reset loop, and every reading after a reset says why the board reset.
+ *
  * Endpoints, device root, claim code and Wi-Fi credentials come from the yngest_cfg
  * partition, so this one build runs on any board. menuconfig values are the fallback.
- * Copyright 2026 The yngest Authors
- * SPDX-License-Identifier: Apache-2.0
  */
 #include <stdio.h>
 #include <string.h>
@@ -22,6 +27,7 @@
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_sleep.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
@@ -48,6 +54,10 @@ static const char *TAG = "co2_sensor";
 #define ALERT_MIN_PPM 400
 #define ALERT_MAX_PPM 5000
 
+/* The slowest good wake: Wi-Fi 20 s, time 10 s, connect and twin 30 s, send 15 s, and an enrolment
+ * on the first boot. Anything longer hangs, and the guard ends it. */
+#define MAX_AWAKE_S 150
+
 extern const char root_start[] asm("_binary_device_root_crt_start");
 
 /* RTC memory survives deep sleep, so the board remembers its state between wakes. */
@@ -58,6 +68,7 @@ RTC_DATA_ATTR static bool s_alert;
 RTC_DATA_ATTR static bool s_sensor_ready; /* false: bring the sensor to idle before the next shot */
 
 static EventGroupHandle_t s_wifi;
+static volatile bool s_wifi_stopping;
 #define WIFI_UP BIT0
 
 /* ---------- LED ---------- */
@@ -161,7 +172,9 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
         esp_wifi_connect();
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         xEventGroupClearBits(s_wifi, WIFI_UP);
-        esp_wifi_connect();
+        if (!s_wifi_stopping) {
+            esp_wifi_connect();
+        }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *ev = data;
         ESP_LOGI(TAG, "Wi-Fi up, address " IPSTR, IP2STR(&ev->ip_info.ip));
@@ -183,14 +196,33 @@ static bool wifi_connect(uint32_t timeout_ms)
         return false;
     }
     s_wifi = xEventGroupCreate();
-    esp_netif_create_default_wifi_sta();
+    if (s_wifi == NULL || esp_netif_create_default_wifi_sta() == NULL) {
+        ESP_LOGE(TAG, "no memory for Wi-Fi");
+        return false;
+    }
+    /* No ESP_ERROR_CHECK here: it would restart the board at once, and again, until the battery is
+     * empty. Offline, the reading stays queued and the next wake tries again. */
     wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
-    ESP_ERROR_CHECK(esp_wifi_init(&init));
-    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_wifi, NULL));
-    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_wifi, NULL));
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wc));
-    ESP_ERROR_CHECK(esp_wifi_start());
+    esp_err_t err = esp_wifi_init(&init);
+    if (err == ESP_OK) {
+        err = esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_wifi, NULL);
+    }
+    if (err == ESP_OK) {
+        err = esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_wifi, NULL);
+    }
+    if (err == ESP_OK) {
+        err = esp_wifi_set_mode(WIFI_MODE_STA);
+    }
+    if (err == ESP_OK) {
+        err = esp_wifi_set_config(WIFI_IF_STA, &wc);
+    }
+    if (err == ESP_OK) {
+        err = esp_wifi_start();
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Wi-Fi did not start (%s)", esp_err_to_name(err));
+        return false;
+    }
     ESP_LOGI(TAG, "connecting to Wi-Fi %s", (char *)wc.sta.ssid);
     return xEventGroupWaitBits(s_wifi, WIFI_UP, pdFALSE, pdFALSE, pdMS_TO_TICKS(timeout_ms)) & WIFI_UP;
 }
@@ -237,8 +269,29 @@ static const char *wake_reason(void)
     case ESP_SLEEP_WAKEUP_GPIO:
         return "button";
     default:
+        break;
+    }
+    /* Not a wake from sleep: say why the board started over, so a problem in the field shows in
+     * the database and not only on a serial cable. */
+    switch (esp_reset_reason()) {
+    case ESP_RST_BROWNOUT:
+        return "brownout"; /* the supply voltage dropped: a weak charger, cable or battery */
+    case ESP_RST_PANIC:
+        return "crash";
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT:
+        return "watchdog";
+    case ESP_RST_SW:
+        return "restart"; /* for example into a new firmware */
+    default:
         return "power_on";
     }
+}
+
+static bool woke_from_sleep(void)
+{
+    return esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_UNDEFINED;
 }
 
 /* One small JSON reading. Without a sensor answer it says so, so the gap shows in the database. */
@@ -255,6 +308,9 @@ static void build_reading(char *out, size_t len, const scd4x_reading_t *m, const
     }
     cJSON_AddNumberToObject(r, "wake", s_wakes);
     cJSON_AddStringToObject(r, "reason", reason);
+    if (yngest_guard_trips() > 0) {
+        cJSON_AddNumberToObject(r, "hung", yngest_guard_trips()); /* wakes the guard had to end */
+    }
     wifi_ap_record_t ap;
     if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
         cJSON_AddNumberToObject(r, "rssi", ap.rssi);
@@ -276,12 +332,21 @@ static void sleep_now(void)
     gpio_deep_sleep_hold_en();
 #endif
     esp_sleep_enable_timer_wakeup((uint64_t)s * 1000000ULL);
+    /* A button that is held or stuck would wake the board again at once, for ever: leave it out of
+     * this sleep, the timer still wakes the board. */
+    gpio_set_direction(BUTTON_GPIO, GPIO_MODE_INPUT);
+    gpio_pullup_en(BUTTON_GPIO);
+    vTaskDelay(1);
+    bool pressed = gpio_get_level(BUTTON_GPIO) == 0;
+    if (pressed) {
+        ESP_LOGW(TAG, "BOOT is pressed or GPIO %d is held low: only the timer wakes the board this time", BUTTON_GPIO);
+    }
 #if SOC_PM_SUPPORT_EXT0_WAKEUP
-    if (esp_sleep_is_valid_wakeup_gpio(BUTTON_GPIO)) {
+    if (!pressed && esp_sleep_is_valid_wakeup_gpio(BUTTON_GPIO)) {
         esp_sleep_enable_ext0_wakeup(BUTTON_GPIO, 0);
     }
 #elif SOC_GPIO_SUPPORT_DEEPSLEEP_WAKEUP
-    if (esp_sleep_is_valid_wakeup_gpio(BUTTON_GPIO)) {
+    if (!pressed && esp_sleep_is_valid_wakeup_gpio(BUTTON_GPIO)) {
         esp_deep_sleep_enable_gpio_wakeup(1ULL << BUTTON_GPIO, ESP_GPIO_WAKEUP_GPIO_LOW);
     }
 #endif
@@ -291,10 +356,13 @@ static void sleep_now(void)
 
 void app_main(void)
 {
+    if (yngest_guard_start(MAX_AWAKE_S) != ESP_OK) {
+        ESP_LOGE(TAG, "the wake guard did not start, a hang would keep the board awake");
+    }
     s_wakes++;
     const char *reason = wake_reason();
-    bool power_on = strcmp(reason, "power_on") == 0;
-    if (power_on) {
+    bool cold_boot = !woke_from_sleep(); /* RTC memory is gone, settings come from NVS */
+    if (cold_boot) {
         s_sensor_ready = false;
     }
     led_init();
@@ -305,16 +373,21 @@ void app_main(void)
         /* Never erase silently: the device key lives here. */
         ESP_LOGE(TAG, "NVS needs an erase (%s); that would delete the device identity", esp_err_to_name(err));
     }
-    ESP_ERROR_CHECK(err);
-    if (power_on) {
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "no NVS (%s), so no identity: trying again on the next wake", esp_err_to_name(err));
+        sleep_now();
+    }
+    if (cold_boot) {
         settings_restore();
-        ESP_LOGI(TAG, "power on: %u s and %u ppm from NVS until the twin answers", (unsigned)interval_s(), (unsigned)alert_ppm());
+        ESP_LOGI(TAG, "cold boot: %u s and %u ppm from NVS until the twin answers", (unsigned)interval_s(), (unsigned)alert_ppm());
     }
 
     bool measuring = sensor_start();
 
-    ESP_ERROR_CHECK(esp_netif_init());
-    ESP_ERROR_CHECK(esp_event_loop_create_default());
+    if (esp_netif_init() != ESP_OK || esp_event_loop_create_default() != ESP_OK) {
+        ESP_LOGE(TAG, "network stack did not start, trying again on the next wake");
+        sleep_now();
+    }
     const yngest_config_t cfg = {
         .mqtt_endpoint = CONFIG_YNGEST_MQTT_ENDPOINT,
         .device_endpoint = CONFIG_YNGEST_DEVICE_ENDPOINT,
@@ -375,6 +448,7 @@ void app_main(void)
     } else {
         ESP_LOGW(TAG, "offline, %u readings stay queued for the next wake", (unsigned)yngest_queued());
     }
+    s_wifi_stopping = true;
     esp_wifi_stop();
     sleep_now();
 }

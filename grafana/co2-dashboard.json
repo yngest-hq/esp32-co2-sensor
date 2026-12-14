@@ -48,7 +48,7 @@
           "editorMode": "code",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "SELECT ts AS time, device_id AS metric, co2_ppm AS value\nFROM dashboard.co2_readings\nWHERE $__timeFilter(ts)\nORDER BY ts"
+          "rawSql": "SELECT ts AS time, device_id AS metric, co2_ppm AS value\nFROM dashboard.co2_readings\nWHERE $__timeFilter(ts)\nUNION ALL\n-- One empty point per sensor, so the chart keeps its axes while a sensor is offline\nSELECT $__timeTo()::timestamptz, device_id, NULL\nFROM dashboard.co2_sensors\nORDER BY time"
         }
       ],
       "fieldConfig": {
@@ -61,7 +61,8 @@
             },
             "lineWidth": 2,
             "pointSize": 4,
-            "showPoints": "always"
+            "showPoints": "always",
+            "insertNulls": 900000
           },
           "thresholds": {
             "mode": "absolute",
@@ -79,7 +80,8 @@
                 "value": 1500
               }
             ]
-          }
+          },
+          "noValue": "No readings yet"
         },
         "overrides": []
       },
@@ -96,12 +98,12 @@
     {
       "id": 2,
       "type": "stat",
-      "title": "Latest CO2",
+      "title": "CO2 now",
       "gridPos": {
         "x": 16,
         "y": 0,
         "w": 8,
-        "h": 10
+        "h": 6
       },
       "datasource": {
         "type": "grafana-postgresql-datasource",
@@ -117,7 +119,7 @@
           "editorMode": "code",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "SELECT DISTINCT ON (device_id) ts AS time, device_id AS metric, co2_ppm AS value\nFROM dashboard.co2_readings\nORDER BY device_id, ts DESC"
+          "rawSql": "SELECT now() AS time, device_id AS metric, co2_ppm AS value\nFROM dashboard.co2_sensors\nORDER BY device_id"
         }
       ],
       "fieldConfig": {
@@ -139,7 +141,21 @@
                 "value": 1500
               }
             ]
-          }
+          },
+          "noValue": "No readings yet",
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "offline",
+                  "color": "#6e7077",
+                  "index": 0
+                }
+              }
+            }
+          ]
         },
         "overrides": []
       },
@@ -154,7 +170,66 @@
         "colorMode": "background",
         "graphMode": "none",
         "textMode": "value_and_name"
-      }
+      },
+      "description": "Grey and \"offline\" when a sensor missed three wakes."
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Last reading",
+      "gridPos": {
+        "x": 16,
+        "y": 6,
+        "w": 8,
+        "h": 4
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_SUPABASE}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_SUPABASE}"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT now() AS time, device_id AS metric,\n       greatest(0, extract(epoch FROM now() - last_reading))::int AS value\nFROM dashboard.co2_sensors\nORDER BY device_id"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 0,
+          "noValue": "No readings yet",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "description": "How long ago the last reading was measured."
     },
     {
       "id": 3,
@@ -180,13 +255,17 @@
           "editorMode": "code",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "SELECT ts AS time, device_id AS metric, temp_c AS value\nFROM dashboard.co2_readings\nWHERE $__timeFilter(ts)\nORDER BY ts"
+          "rawSql": "SELECT ts AS time, device_id AS metric, temp_c AS value\nFROM dashboard.co2_readings\nWHERE $__timeFilter(ts)\nUNION ALL\n-- One empty point per sensor, so the chart keeps its axes while a sensor is offline\nSELECT $__timeTo()::timestamptz, device_id, NULL\nFROM dashboard.co2_sensors\nORDER BY time"
         }
       ],
       "fieldConfig": {
         "defaults": {
           "unit": "celsius",
-          "decimals": 1
+          "decimals": 1,
+          "custom": {
+            "insertNulls": 900000
+          },
+          "noValue": "No readings yet"
         },
         "overrides": []
       }
@@ -215,7 +294,7 @@
           "editorMode": "code",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "SELECT ts AS time, device_id AS metric, rh_pct AS value\nFROM dashboard.co2_readings\nWHERE $__timeFilter(ts)\nORDER BY ts"
+          "rawSql": "SELECT ts AS time, device_id AS metric, rh_pct AS value\nFROM dashboard.co2_readings\nWHERE $__timeFilter(ts)\nUNION ALL\n-- One empty point per sensor, so the chart keeps its axes while a sensor is offline\nSELECT $__timeTo()::timestamptz, device_id, NULL\nFROM dashboard.co2_sensors\nORDER BY time"
         }
       ],
       "fieldConfig": {
@@ -223,7 +302,11 @@
           "unit": "humidity",
           "decimals": 1,
           "min": 0,
-          "max": 100
+          "max": 100,
+          "custom": {
+            "insertNulls": 900000
+          },
+          "noValue": "No readings yet"
         },
         "overrides": []
       }
@@ -252,12 +335,54 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT device_id, status, last_seen, co2_alert_ppm, wake_interval_s, alert, firmware_version\nFROM dashboard.co2_sensors\nORDER BY device_id"
+          "rawSql": "SELECT device_id, status, last_seen, last_reading, co2_alert_ppm, wake_interval_s, alert, firmware_version\nFROM dashboard.co2_sensors\nORDER BY device_id"
         }
       ],
       "fieldConfig": {
-        "defaults": {},
-        "overrides": []
+        "defaults": {
+          "noValue": "–"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "status"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "offline": {
+                        "text": "offline",
+                        "color": "red",
+                        "index": 0
+                      },
+                      "asleep": {
+                        "text": "asleep",
+                        "color": "green",
+                        "index": 1
+                      },
+                      "online": {
+                        "text": "online",
+                        "color": "green",
+                        "index": 2
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          }
+        ]
       }
     }
   ]

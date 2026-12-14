@@ -1,7 +1,7 @@
 ## The yngest SDK from the ESP Component Registry. The first `idf.py build` downloads it.
-## The same line is what `idf.py add-dependency "yngest/yngest^0.1.0"` writes. The SCD41 driver
+## The same line is what `idf.py add-dependency "yngest/yngest^0.1.1"` writes. The SCD41 driver
 ## is part of this project (scd4x.c), so it needs no other component.
 dependencies:
   idf: ">=5.3"
   yngest/yngest:
-    version: "^0.1.0"
+    version: "^0.1.1"

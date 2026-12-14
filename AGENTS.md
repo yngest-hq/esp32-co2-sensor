@@ -1,6 +1,6 @@
 # AGENTS: esp32-co2-sensor
 
-An end-to-end CO2 monitor: ESP32 plus Sensirion SCD41, readings into the user's Supabase through yngest, a Grafana dashboard on a read-only view. The project is a solution on top of the yngest ESP-IDF SDK (`yngest/yngest` from the ESP Component Registry). The sensor code belongs to the project; from yngest it uses only the public SDK functions: `yngest_init`, `yngest_on_desired`, `yngest_wake`, `yngest_report`, `yngest_send`, `yngest_flush_and_disconnect`, `yngest_queued`, `yngest_provisioning_get`. Updates over the air are part of the SDK and need no code in the project.
+An end-to-end CO2 monitor: ESP32 plus Sensirion SCD41, readings into the user's Supabase through yngest, a Grafana dashboard on a read-only view. The project is a solution on top of the yngest ESP-IDF SDK (`yngest/yngest` from the ESP Component Registry). The sensor code belongs to the project; from yngest it uses only the public SDK functions: `yngest_init`, `yngest_on_desired`, `yngest_wake`, `yngest_report`, `yngest_send`, `yngest_flush_and_disconnect`, `yngest_queued`, `yngest_provisioning_get`, `yngest_guard_start`, `yngest_guard_trips`. Updates over the air are part of the SDK and need no code in the project.
 
 ## Device rules (apply from the first firmware)
 
@@ -23,9 +23,13 @@ yngest does these as a service, in public beta. Start with its `guide.get`.
 |---|---|
 | `firmware/` | ESP-IDF project: SCD41 single shot per wake, readings, alert LED, twin settings, deep sleep |
 | `firmware/main/scd4x.c` | The SCD41 driver (I2C master, CRC check), part of the project |
-| `firmware/main/idf_component.yml` | `yngest/yngest ^0.1.0` from the registry, nothing else |
+| `firmware/main/idf_component.yml` | `yngest/yngest ^0.1.1` from the registry, nothing else |
 | `supabase/dashboard_reader.sql` | Views `dashboard.co2_readings`, `dashboard.co2_sensors` and the read-only role `dashboard_reader` |
-| `grafana/co2-dashboard.json` | The dashboard: CO2 over time, latest value, temperature, humidity, sensors from the twin |
+| `grafana/co2-dashboard.json` | The dashboard: CO2 over time, current value or `offline`, age of the last reading, temperature, humidity, sensors from the twin |
+
+## Keep it running
+
+The board must run for years without a reset button. When you change the firmware: keep `yngest_guard_start()` the first call in `app_main()`, give every wait a limit, and after an error call `sleep_now()` instead of `ESP_ERROR_CHECK` or `esp_restart()`.
 
 ## Steps for an agent
 

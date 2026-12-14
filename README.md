@@ -1,6 +1,10 @@
 # ESP32 CO2 monitor: SCD41, Supabase, Grafana
 
-An end-to-end CO2 monitor that your coding agent can set up: an ESP32 with a Sensirion SCD41 measures CO2, temperature and humidity, sleeps between readings, and every reading lands as a row in your Supabase project. A Grafana dashboard shows the readings and the state of every sensor. The LED on the board lights while CO2 is above a threshold you set in the device twin, even while the board sleeps.
+yngest aims to make secure IoT development easy for AI agents. Agents already build the app, the database and the website. Once a physical device is part of the product, they also need the parts that are easy to leave out and hard to add later: an identity for every device, certificates that renew, signed updates, and a connection that keeps working for years in the field.
+
+yngest puts these parts into one service between your devices and your own database. Your agent sets it up through MCP, and you approve every device action with your passkey. Each device makes its own key on the chip and gets its own certificate. A device twin carries settings to a device that sleeps, a buffer takes the peaks before they reach your database, and signed firmware updates arrive over the air. Your data lands in your own database; yngest holds it only briefly on the way.
+
+This project shows it on one finished product: an end-to-end CO2 monitor that your coding agent can set up: an ESP32 with a Sensirion SCD41 measures CO2, temperature and humidity, sleeps between readings, and every reading lands as a row in your Supabase project. A Grafana dashboard shows the readings and the state of every sensor. The LED on the board lights while CO2 is above a threshold you set in the device twin, even while the board sleeps.
 
 The project is a solution built on the [yngest](https://yngest.com) ESP-IDF SDK (`yngest/yngest` from the ESP Component Registry). Everything about the sensor is in this project: the SCD41 driver, the measurement, the alert and the LED. The SDK connects it: the key made on the chip, enrolment with a one-time claim code, the device twin, and readings over mutual TLS that survive deep sleep until the server acknowledged them.
 
@@ -16,7 +20,7 @@ A reading, as the firmware sends it:
 {"co2_ppm":1098,"temp_c":20.3,"rh_pct":53.9,"alert":true,"wake":1,"reason":"power_on","rssi":-60}
 ```
 
-The SDK wraps every reading in the yngest message envelope (`msg_id`, the measurement time `ts`, the firmware version `fw`). `reason` is `power_on`, `timer` or `button`. When the sensor does not answer, the reading says `"error":"sensor"` instead of the three values, so a gap shows in the database.
+The SDK wraps every reading in the yngest message envelope (`msg_id`, the measurement time `ts`, the firmware version `fw`). `reason` is `timer` or `button` after sleep, and after a reset why the board started over: `power_on`, `restart` (new firmware), `brownout` (the supply voltage dropped), `crash` or `watchdog`. `hung` appears when the wake guard had to end wakes that hung, with their number. When the sensor does not answer, the reading says `"error":"sensor"` instead of the three values, so a gap shows in the database.
 
 | Twin key (desired) | Range | Default | What it does |
 |---|---|---|---|
@@ -66,7 +70,7 @@ idf.py set-target esp32
 idf.py build
 ```
 
-The first build downloads `yngest/yngest` from the ESP Component Registry (`firmware/main/idf_component.yml`, the line `idf.py add-dependency "yngest/yngest^0.1.0"` writes). Nothing about your Wi-Fi, your device or the server is compiled in, so one build runs on every board of that chip.
+The first build downloads `yngest/yngest` from the ESP Component Registry (`firmware/main/idf_component.yml`, the line `idf.py add-dependency "yngest/yngest^0.1.1"` writes). Nothing about your Wi-Fi, your device or the server is compiled in, so one build runs on every board of that chip.
 
 ### 2. Route and device
 
@@ -137,7 +141,7 @@ I (6065) co2_sensor: alert off, sleeping for 60 s (press BOOT to measure now)
 
 1. In the Supabase SQL editor, run [supabase/dashboard_reader.sql](supabase/dashboard_reader.sql). It creates two views (`dashboard.co2_readings`, `dashboard.co2_sensors`) and a role `dashboard_reader` that may only read them. Then set its password yourself: `alter role dashboard_reader password '...';`.
 2. In Grafana Cloud, add a PostgreSQL data source: host and port of the **session pooler** from Supabase's **Connect** dialog (for example `aws-1-eu-west-2.pooler.supabase.com:5432`), database `postgres`, user `dashboard_reader.<your project ref>`, TLS mode `require`.
-3. Import [grafana/co2-dashboard.json](grafana/co2-dashboard.json) and pick that data source: CO2 over time with lines at 1000 and 1500 ppm, the latest value per sensor, temperature, humidity, and a table of the sensors from the device twin.
+3. Import [grafana/co2-dashboard.json](grafana/co2-dashboard.json) and pick that data source: CO2 over time with lines at 1000 and 1500 ppm, the current value and the age of the last reading per sensor, temperature, humidity, and a table of the sensors from the device twin. A sensor that missed three wakes shows as `offline` instead of its last value, and the charts keep their axes with a gap.
 
 ### 7. Update over the air
 
@@ -191,6 +195,16 @@ The temperature is the sensor's own, with Sensirion's default offset of 4 °C me
 
 The driver is `firmware/main/scd4x.c`: about 150 lines on the ESP-IDF I2C master driver, with the CRC check of every word.
 
+## Why it runs without a reset button
+
+A sensor on a shelf has nobody to restart it, so nothing in the firmware may wait for ever:
+
+- **Wake guard.** The first line of `app_main()` is `yngest_guard_start(150)`. A wake that takes longer than 150 seconds, whatever it hangs in, ends in deep sleep and the next one starts clean. Should even that fail, the chip's RTC watchdog resets it in hardware 30 seconds later.
+- **Errors sleep, they do not restart.** Without Wi-Fi, server or sensor the board goes back to sleep and tries again on the next wake. Up to 16 readings wait in RTC memory and are sent once the network is back. A restart loop would empty a battery.
+- **A blocked CPU restarts the board** (`CONFIG_ESP_TASK_WDT_PANIC`), and the brown-out detector does the same when the voltage drops.
+- **A stuck button cannot keep it awake.** While BOOT is held, only the timer wakes the board.
+- **Resets show in your database.** The first reading after a reset carries the reason, see above.
+
 ## Why this is secure
 
 - The board makes its own key on the chip and enrols once with a one-time claim code. No key, password or token is compiled into the firmware, and the same build runs on every board.
@@ -207,7 +221,12 @@ The driver is `firmware/main/scd4x.c`: about 150 lines on the ESP-IDF I2C master
 | `reading the SCD41 failed (ESP_ERR_INVALID_CRC)` | Noise on the bus: shorter wires, external pull-ups |
 | `Wrong boot mode detected (0x13)` | Hold BOOT, press and release EN, release BOOT, then esptool with `--before no_reset` |
 | The board went silent after you pressed BOOT and EN together | It waits in download mode: press EN alone |
+| Readings stop on a power bank or charger, the board's power LED is off | Many power banks switch off when a device draws almost nothing, which is what a sleeping board does. Use a plain USB charger, or a power bank with a low-current mode |
+| `"reason":"brownout"` in the readings | The supply voltage dropped, mostly when Wi-Fi starts: a better charger or a shorter, thicker cable |
+| `"hung"` in the readings, or `still awake at the deadline` in the log | The wake guard ended a wake that hung. The last log lines before it show where |
 | No rows in the database although the log says `acknowledged` | Check the route: `route.list` and `route.test` |
+| Grafana: `ChunkLoadError: Loading chunk … failed` in a panel | Your browser could not load one of Grafana's own files, after a Grafana update or a network drop. Reload the page. The data is not affected |
+| Grafana: a sensor shows `offline` | It missed three wakes. Check its power and Wi-Fi; `twin.get` shows when yngest last saw it |
 | Grafana: `password authentication failed` | The user is `dashboard_reader.<project ref>` on the session pooler, not `dashboard_reader` alone |
 | Grafana: `permission denied for table messages` | Query the views in schema `dashboard`, not the yngest tables |
 

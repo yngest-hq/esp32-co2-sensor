@@ -7,6 +7,10 @@ CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 # Certificate dates are checked; the SDK sets the clock with SNTP before TLS
 CONFIG_MBEDTLS_HAVE_TIME_DATE=y
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+# A task that blocks the CPU for 10 s restarts the board instead of only logging a warning. The
+# brown-out detector and the interrupt watchdog are on by default
+CONFIG_ESP_TASK_WDT_PANIC=y
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=10
 # One reading every 5 minutes: the SCD41's self-calibration is tuned for single shots at that
 # interval. Set wake_interval_s in the twin to watch it faster on the desk
 CONFIG_YNGEST_WAKE_INTERVAL_S=300
