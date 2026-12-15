@@ -36,7 +36,7 @@ The board reports both back on every wake, plus `alert`, so the twin shows what 
 | ESP32 dev board with 4 MB flash ("ESP32 DevKit V1" or "NodeMCU-32S" kind) | Wi-Fi, deep sleep, a blue LED on GPIO2 and a BOOT button |
 | Sensirion SCD41 on a breakout board, for example the SEK-SCD41 evaluation kit with its 4-wire jumper cable | A photoacoustic CO2 sensor (400 to 5000 ppm) with a single-shot mode for boards that sleep |
 | USB cable **with data lines** | Many cheap cables only charge |
-| ESP-IDF 5.3 or newer, `pip install esptool esp-idf-nvs-partition-gen` | Build, flash, write the provisioning partition |
+| ESP-IDF 5.3 to 5.5 (not 6.x yet), `pip install esptool esp-idf-nvs-partition-gen` | Build, flash, write the provisioning partition |
 | A 2.4 GHz Wi-Fi, a Supabase project, a Grafana Cloud account (free tier) | Network, database, dashboard |
 
 ## Wiring
@@ -70,7 +70,7 @@ idf.py set-target esp32
 idf.py build
 ```
 
-The first build downloads `yngest/yngest` from the ESP Component Registry (`firmware/main/idf_component.yml`, the line `idf.py add-dependency "yngest/yngest^0.1.1"` writes). Nothing about your Wi-Fi, your device or the server is compiled in, so one build runs on every board of that chip.
+The first build downloads `yngest/yngest` from the ESP Component Registry (`firmware/main/idf_component.yml`, the line `idf.py add-dependency "yngest/yngest^0.1.2"` writes). Nothing about your Wi-Fi, your device or the server is compiled in, so one build runs on every board of that chip.
 
 ### 2. Route and device
 
@@ -110,16 +110,23 @@ python -m esptool --chip esp32 --port PORT -b 460800 --before no_reset write_fla
   0xf000 build/ota_data_initial.bin 0x20000 build/esp32_co2_sensor.bin 0x12000 CFG/yngest_cfg.bin
 ```
 
-Press EN and watch it with `idf.py -p PORT monitor`. The first boot makes the key on the chip and enrols:
+Press EN and watch it with `idf.py -p PORT monitor`. The first boot makes the key on the chip and enrols. A wake that cannot reach the server keeps its reading on the board; here the first one failed at a weak signal, and a press on BOOT enrolled the board and sent both readings:
 
 ```
-I (4554) co2_sensor: Wi-Fi up, address 10.2.253.243
-I (10134) yngest: enrolled as dev_3q3v3bs1g903tcpa in prj_nh0dxrzczj24g4nh, certificate valid until 2027-12-11T11:11:58Z
-I (13944) yngest: first wake after a cold boot: asking for the full desired state
-I (14044) co2_sensor: CO2 1098 ppm, 20.3 C, 53.9 %RH, alert at 1000 ppm: ON
-I (14044) co2_sensor: reading: {"co2_ppm":1098,"temp_c":20.3,"rh_pct":53.9,"alert":true,"wake":1,"reason":"power_on","rssi":-60}
-I (14534) yngest: 1 readings sent and acknowledged
-I (14954) co2_sensor: alert on, sleeping for 300 s (press BOOT to measure now)
+I (619) co2_sensor: wake 1, reason power_on
+I (1169) co2_sensor: SCD41 serial 0x35635f073b37
+I (1399) yngest: recovery key made on the chip
+I (1399) yngest: init, firmware 0.1.0, not enrolled yet, 0 readings queued
+...
+W (17499) co2_sensor: offline, 1 readings stay queued for the next wake
+...
+I (610) co2_sensor: wake 2, reason button
+I (3940) co2_sensor: Wi-Fi up, address 192.168.77.15
+I (6640) yngest: enrolled as dev_y5fxdowmezk2xgzl in prj_nh0dxrzczj24g4nh, certificate valid until 2027-12-15T08:48:39Z
+I (8730) co2_sensor: CO2 806 ppm, 20.3 C, 53.3 %RH, alert at 1000 ppm: off
+I (8730) co2_sensor: reading: {"co2_ppm":806,"temp_c":20.3,"rh_pct":53.3,"alert":false,"wake":2,"reason":"button","rssi":-77}
+I (9080) yngest: 2 readings sent and acknowledged
+I (9360) co2_sensor: alert off, sleeping for 300 s (press BOOT to measure now)
 ```
 
 ### 5. Change the threshold through the twin
@@ -129,12 +136,12 @@ I (14954) co2_sensor: alert on, sleeping for 300 s (press BOOT to measure now)
 `twin.set_desired` with `{"co2_alert_ppm":1500,"wake_interval_s":60}`. On the next wake (BOOT wakes it at once):
 
 ```
-I (5605) co2_sensor: desired: {"co2_alert_ppm":1500,"wake_interval_s":60}
-I (5605) co2_sensor: wake interval is now 60 s
-I (5605) co2_sensor: CO2 alert threshold is now 1500 ppm
-I (5655) co2_sensor: CO2 1028 ppm, 18.8 C, 56.0 %RH, alert at 1500 ppm: off
-I (5755) yngest: 1 readings sent and acknowledged
-I (6065) co2_sensor: alert off, sleeping for 60 s (press BOOT to measure now)
+I (9190) co2_sensor: desired: {"co2_alert_ppm":1500,"wake_interval_s":60}
+I (9190) co2_sensor: wake interval is now 60 s
+I (9190) co2_sensor: CO2 alert threshold is now 1500 ppm
+I (9220) co2_sensor: CO2 812 ppm, 20.5 C, 53.3 %RH, alert at 1500 ppm: off
+I (9460) yngest: 1 readings sent and acknowledged
+I (9670) co2_sensor: alert off, sleeping for 60 s (press BOOT to measure now)
 ```
 
 ### 6. Dashboard
@@ -162,32 +169,35 @@ static void led_blink_ack(void)
 }
 ```
 
-and call it after `yngest_flush_and_disconnect(15000)` when `yngest_queued() == 0`. Set `version.txt` to `0.1.1`, build, then:
+and call it after `yngest_flush_and_disconnect(15000)` when `yngest_queued() == 0`. Set `version.txt` to a version the yngest project has not seen yet, for example `0.1.1` (versions are unique per project), build, then:
 
 > Upload build/esp32_co2_sensor.bin as version 0.1.1 and put it on office-air-1.
 
 `firmware.upload` stores and signs the image (the agent PUTs the file to the `upload_url` it returns), `firmware.assign` sets it as the desired firmware. On its next wake the board downloads it, checks size, SHA-256 and signature, restarts into it and reports the new version in the twin. The new image runs on trial until it has connected once:
 
+The log below is from a project that already had 0.1.1 to 0.1.4, so the update was 0.1.5:
+
 ```
-I (16736) yngest: firmware 0.1.1 assigned (1031488 bytes), installing it after this wake
-I (16766) co2_sensor: CO2 1036 ppm, 18.8 C, 56.2 %RH, alert at 1500 ppm: off
-I (16966) yngest: 1 readings sent and acknowledged
-I (19996) yngest: downloading firmware 0.1.1 into ota_1
-I (36206) yngest: firmware 0.1.1 verified and installed in ota_1, restarting into it
+I (29950) yngest: firmware 0.1.5 assigned (1035856 bytes), installing it after this wake
+I (29970) co2_sensor: CO2 853 ppm, 21.1 C, 52.5 %RH, alert at 1500 ppm: off
+I (30120) yngest: 1 readings sent and acknowledged
+I (32650) yngest: downloading firmware 0.1.5 into ota_1
+I (69760) yngest: firmware 0.1.5 verified and installed in ota_1, restarting into it
 ...
-I (535) app_init: App version:      0.1.1
-I (1218) yngest: new firmware on trial in ota_1: it must connect on this wake, or the device goes back to the previous one
-I (1228) yngest: init, firmware 0.1.1, dev_3q3v3bs1g903tcpa, 0 readings queued
-I (7678) yngest: new firmware connected: ota_1 marked valid
-I (7748) co2_sensor: CO2 1049 ppm, 18.8 C, 56.1 %RH, alert at 1500 ppm: off
-I (7858) yngest: 1 readings sent and acknowledged
-I (7898) co2_sensor: reading acknowledged: two blinks
-I (8458) co2_sensor: alert off, sleeping for 60 s (press BOOT to measure now)
+I (550) app_init: App version:      0.1.5
+I (642) co2_sensor: wake 1, reason restart
+I (1232) yngest: new firmware on trial in ota_1: it must connect on this wake, or the device goes back to the previous one
+I (1242) yngest: init, firmware 0.1.5, dev_y5fxdowmezk2xgzl, 0 readings queued
+I (10012) yngest: new firmware connected: ota_1 marked valid
+I (10082) co2_sensor: CO2 785 ppm, 21.2 C, 52.3 %RH, alert at 1500 ppm: off
+I (10352) yngest: 1 readings sent and acknowledged
+I (10392) co2_sensor: reading acknowledged: two blinks
+I (10952) co2_sensor: alert off, sleeping for 60 s (press BOOT to measure now)
 ```
 
 ## How the measurement works
 
-The SCD41 has a single-shot mode for devices that sleep: one command, 5 seconds later one value of CO2, temperature and humidity (Sensirion SCD4x datasheet, section 3.11). The board starts the shot first thing after waking and connects while the sensor measures, so a whole wake takes about 6 seconds.
+The SCD41 has a single-shot mode for devices that sleep: one command, 5 seconds later one value of CO2, temperature and humidity (Sensirion SCD4x datasheet, section 3.11). The board starts the shot first thing after waking and connects while the sensor measures, so a whole wake takes 6 to 10 seconds, depending on the Wi-Fi.
 
 The sensor stays powered while the ESP32 sleeps. Its automatic self-calibration only works when it is not power-cycled between shots, and it is tuned for one shot every 5 minutes, which is why the default interval is 300 seconds. It assumes the sensor sees fresh outside air (about 400 ppm) at least once a week. Shorter intervals are fine for watching it on the desk; for a long run below 5 minutes, the datasheet explains how to scale the calibration periods.
 
@@ -220,6 +230,9 @@ A sensor on a shelf has nobody to restart it, so nothing in the firmware may wai
 | `no answer from the SCD41 at 0x62` | Check the wiring against the table, VDD on 3V3, SDA and SCL not swapped. Add 10 kΩ pull-ups |
 | `reading the SCD41 failed (ESP_ERR_INVALID_CRC)` | Noise on the bus: shorter wires, external pull-ups |
 | `Wrong boot mode detected (0x13)` | Hold BOOT, press and release EN, release BOOT, then esptool with `--before no_reset` |
+| `no Wi-Fi` in the log | A 2.4 GHz network, SSID and password spelled exactly in `yngest_cfg.csv`. For another network, build `yngest_cfg.bin` again and write only it: `write_flash 0x12000 CFG/yngest_cfg.bin`. The identity stays |
+| `enrolment: cannot reach https://...:8443` or `wake failed (ESP_ERR_TIMEOUT)` | Mostly a weak signal (`rssi` -80 or lower): the reading waits on the board, the next wake tries again. If it never works, the network may block port 8443 or 8883 |
+| `version ... exists in this project` from `firmware.upload` | Every image needs a new version: raise `firmware/version.txt` and build again |
 | The board went silent after you pressed BOOT and EN together | It waits in download mode: press EN alone |
 | Readings stop on a power bank or charger, the board's power LED is off | Many power banks switch off when a device draws almost nothing, which is what a sleeping board does. Use a plain USB charger, or a power bank with a low-current mode |
 | `"reason":"brownout"` in the readings | The supply voltage dropped, mostly when Wi-Fi starts: a better charger or a shorter, thicker cable |
