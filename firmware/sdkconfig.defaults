@@ -14,3 +14,9 @@ CONFIG_ESP_TASK_WDT_TIMEOUT_S=10
 # One reading every 5 minutes: the SCD41's self-calibration is tuned for single shots at that
 # interval. Set wake_interval_s in the twin to watch it faster on the desk
 CONFIG_YNGEST_WAKE_INTERVAL_S=300
+# Crash reports: where the program stopped, kept in the coredump partition until yngest has it. An
+# unread one is never overwritten, so a crash loop does not wear out the flash
+CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
+CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y
+CONFIG_ESP_COREDUMP_FLASH_NO_OVERWRITE=y
+CONFIG_ESP_COREDUMP_STACK_SIZE=1792

@@ -2,7 +2,7 @@
 
 yngest aims to make secure IoT development easy for AI agents. Agents already build the app, the database and the website. Once a physical device is part of the product, they also need the parts that are easy to leave out and hard to add later: an identity for every device, certificates that renew, signed updates, and a connection that keeps working for years in the field.
 
-yngest puts these parts into one service between your devices and your own database. Your agent sets it up through MCP, and you approve every device action with your passkey. Each device makes its own key on the chip and gets its own certificate. A device twin carries settings to a device that sleeps, a buffer takes the peaks before they reach your database, and signed firmware updates arrive over the air. Your data lands in your own database; yngest holds it only briefly on the way.
+yngest puts these parts into one service between your devices and your own database. Your agent sets it up through MCP, and the steps that change your devices wait for your passkey: firmware updates, new data routes, deletions and revokes every time, new devices unless you trusted the agent for an hour in that project. Settings need no passkey, and every change is in the audit log. Each device makes its own key on the chip and gets its own certificate. A device twin carries settings to a device that sleeps, a buffer takes the peaks before they reach your database, and signed firmware updates arrive over the air. Your data lands in your own database; yngest holds it only briefly on the way.
 
 This project shows it on one finished product: an end-to-end CO2 monitor that your coding agent can set up: an ESP32 with a Sensirion SCD41 measures CO2, temperature and humidity, sleeps between readings, and every reading lands as a row in your Supabase project. A Grafana dashboard shows the readings and the state of every sensor. The LED on the board lights while CO2 is above a threshold you set in the device twin, even while the board sleeps.
 
@@ -70,7 +70,7 @@ idf.py set-target esp32
 idf.py build
 ```
 
-The first build downloads `yngest/yngest` from the ESP Component Registry (`firmware/main/idf_component.yml`, the line `idf.py add-dependency "yngest/yngest^0.1.2"` writes). Nothing about your Wi-Fi, your device or the server is compiled in, so one build runs on every board of that chip.
+The first build downloads `yngest/yngest` from the ESP Component Registry (`firmware/main/idf_component.yml`, the line `idf.py add-dependency "yngest/yngest^0.2.0"` writes). Nothing about your Wi-Fi, your device or the server is compiled in, so one build runs on every board of that chip.
 
 ### 2. Route and device
 
@@ -110,23 +110,21 @@ python -m esptool --chip esp32 --port PORT -b 460800 --before no_reset write_fla
   0xf000 build/ota_data_initial.bin 0x20000 build/esp32_co2_sensor.bin 0x12000 CFG/yngest_cfg.bin
 ```
 
-Press EN and watch it with `idf.py -p PORT monitor`. The first boot makes the key on the chip and enrols. A wake that cannot reach the server keeps its reading on the board; here the first one failed at a weak signal, and a press on BOOT enrolled the board and sent both readings:
+Press EN and watch it with `idf.py -p PORT monitor`. The first boot makes the key on the chip, enrols and sends the first reading. A wake that cannot reach the server keeps its reading on the board and sends it with the next wake.
 
 ```
-I (619) co2_sensor: wake 1, reason power_on
-I (1169) co2_sensor: SCD41 serial 0x35635f073b37
-I (1399) yngest: recovery key made on the chip
-I (1399) yngest: init, firmware 0.1.0, not enrolled yet, 0 readings queued
-...
-W (17499) co2_sensor: offline, 1 readings stay queued for the next wake
-...
-I (610) co2_sensor: wake 2, reason button
-I (3940) co2_sensor: Wi-Fi up, address 192.168.77.15
-I (6640) yngest: enrolled as dev_y5fxdowmezk2xgzl in prj_nh0dxrzczj24g4nh, certificate valid until 2027-12-15T08:48:39Z
-I (8730) co2_sensor: CO2 806 ppm, 20.3 C, 53.3 %RH, alert at 1000 ppm: off
-I (8730) co2_sensor: reading: {"co2_ppm":806,"temp_c":20.3,"rh_pct":53.3,"alert":false,"wake":2,"reason":"button","rssi":-77}
-I (9080) yngest: 2 readings sent and acknowledged
-I (9360) co2_sensor: alert off, sleeping for 300 s (press BOOT to measure now)
+I (643) co2_sensor: wake 1, reason power_on
+I (653) co2_sensor: cold boot: 300 s and 1000 ppm from NVS until the twin answers
+I (1193) co2_sensor: SCD41 serial 0x35635f073b37
+I (1553) yngest: recovery key made on the chip
+I (1553) yngest: init, firmware 0.2.0, not enrolled yet, 0 readings queued
+I (10393) co2_sensor: Wi-Fi up, address 10.2.253.79
+I (19423) yngest: enrolled as dev_1y9qld69kio7lxvd in prj_nh0dxrzczj24g4nh, certificate valid until 2027-12-18T15:23:08Z
+I (22833) yngest: first wake after a cold boot: asking for the full desired state
+I (22953) co2_sensor: CO2 871 ppm, 21.7 C, 48.4 %RH, alert at 1000 ppm: off
+I (22963) co2_sensor: reading: {"co2_ppm":871,"temp_c":21.7,"rh_pct":48.4,"alert":false,"wake":1,"reason":"power_on","rssi":-69}
+I (23463) yngest: 1 readings sent and acknowledged
+I (24103) co2_sensor: alert off, sleeping for 300 s (press BOOT to measure now)
 ```
 
 ### 5. Change the threshold through the twin
@@ -169,9 +167,9 @@ static void led_blink_ack(void)
 }
 ```
 
-and call it after `yngest_flush_and_disconnect(15000)` when `yngest_queued() == 0`. Set `version.txt` to a version the yngest project has not seen yet, for example `0.1.1` (versions are unique per project), build, then:
+and call it after `yngest_flush_and_disconnect(15000)` when `yngest_queued() == 0`. Set `version.txt` to a version the yngest project has not seen yet, for example `0.2.1` (versions are unique per project), build, then:
 
-> Upload build/esp32_co2_sensor.bin as version 0.1.1 and put it on office-air-1.
+> Upload build/esp32_co2_sensor.bin as version 0.2.1 and put it on office-air-1.
 
 `firmware.upload` stores and signs the image (the agent PUTs the file to the `upload_url` it returns), `firmware.assign` sets it as the desired firmware. On its next wake the board downloads it, checks size, SHA-256 and signature, restarts into it and reports the new version in the twin. The new image runs on trial until it has connected once:
 
@@ -215,13 +213,19 @@ A sensor on a shelf has nobody to restart it, so nothing in the firmware may wai
 - **A stuck button cannot keep it awake.** While BOOT is held, only the timer wakes the board.
 - **Resets show in your database.** The first reading after a reset carries the reason, see above.
 
+## When the board crashes
+
+After a crash, a watchdog, a hang the wake guard ended, a brown-out, a rollback or a power loss, the board sends one crash report with its next connection, next to the readings. It says why the board started over, the last steps of that wake (`start sensor`, `wifi`, `read sensor`, plus the SDK's own), the last warnings and errors, and after a crash the cause, the backtrace and the SHA-256 of the image. After a power loss it says whether the board was awake or asleep, because the firmware leaves a marker right before deep sleep. The core dump lives in the `coredump` partition until yngest has the report, and the SDK stores at most 8 reports a day, so a crash loop cannot wear out the flash. Turn the backtrace into lines of code with the ELF of that build: `xtensa-esp32-elf-addr2line -pfiaC -e build/esp32_co2_sensor.elf 0x400d1234`.
+
+To mark a step of your own, call `yngest_step("what the board does now")` before it. Steps live in RTC memory and cost no flash write.
+
 ## Why this is secure
 
 - The board makes its own key on the chip and enrols once with a one-time claim code. No key, password or token is compiled into the firmware, and the same build runs on every board.
 - The board trusts only the private yngest device roots, and every connection is mutual TLS with its own certificate, renewed before it expires.
 - The database password stays with yngest's route, never on the device. A stolen sensor cannot write into your database, and revoking its certificate cuts it off alone.
 - The dashboard reads through a role that can only `SELECT` two views, with a 10-second statement timeout. It cannot see the yngest tables or write anything.
-- Every device action your agent starts (creating the device, changing its twin) waits for your passkey.
+- Every device action your agent starts waits for your passkey: creating the device (or once for an hour of trust in this project), every firmware update and every new route. Changing its twin needs no passkey and lands in the audit log.
 
 ## When it does not work
 

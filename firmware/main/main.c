@@ -351,6 +351,7 @@ static void sleep_now(void)
     }
 #endif
     ESP_LOGI(TAG, "alert %s, sleeping for %u s (press BOOT to measure now)", s_alert ? "on" : "off", (unsigned)s);
+    yngest_before_sleep(); /* after a power loss, yngest then knows the board was asleep */
     esp_deep_sleep_start();
 }
 
@@ -382,6 +383,7 @@ void app_main(void)
         ESP_LOGI(TAG, "cold boot: %u s and %u ppm from NVS until the twin answers", (unsigned)interval_s(), (unsigned)alert_ppm());
     }
 
+    yngest_step("start sensor"); /* the last steps go to yngest if the board ever crashes */
     bool measuring = sensor_start();
 
     if (esp_netif_init() != ESP_OK || esp_event_loop_create_default() != ESP_OK) {
@@ -402,6 +404,7 @@ void app_main(void)
     }
     yngest_on_desired(on_desired, NULL);
 
+    yngest_step("wifi");
     bool online = wifi_connect(20000);
     if (online) {
         err = yngest_wake(30000);
@@ -415,6 +418,7 @@ void app_main(void)
     scd4x_reading_t m;
     bool have = false;
     if (measuring) {
+        yngest_step("read sensor");
         err = scd4x_read(&m, 2000);
         if (err == ESP_OK) {
             have = true;

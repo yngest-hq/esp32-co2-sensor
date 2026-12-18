@@ -2,6 +2,11 @@
 
 All notable changes to this project. Versions follow [semantic versioning](https://semver.org) and match `firmware/version.txt`, the version the board reports.
 
+## 0.2.0
+
+- **Crash reports.** On the yngest ESP-IDF component `yngest/yngest ^0.2.0`: after a crash, a watchdog, a hang the wake guard ended, a brown-out, a rollback or a power loss, the board sends one report with its next connection, with the reset reason, the last steps and warnings, and after a crash the cause and backtrace. The firmware marks its own steps (`start sensor`, `wifi`, `read sensor`) and leaves a marker before deep sleep, so a report after a power loss says whether the board was awake or asleep. The core dump goes into the `coredump` partition that 0.1.0 already has, so a board on 0.1.0 gets all of it over the air, without a flash over USB.
+- **A recovery without an answer is no refusal** (from the SDK): a board that was refused twice and then could not reach the recovery, for example without network for a moment, keeps its readings and tries again.
+
 ## 0.1.0
 
 First public version, 15 December 2026.
